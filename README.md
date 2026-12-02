@@ -17,6 +17,13 @@ Task assignment, daily timesheets and team tracking for an audit team. Hosted fr
 - **Timesheet:** login and logout times plus hours for each task.
 - **Alerts:** a pop-up on phone or laptop whenever a task is assigned or updated, even when the portal is closed.
 
+## Version 3 additions
+- **To do:** a personal checklist for everyone, with due dates and notes, optionally linked to a task or engagement. Managers can view anyone's list.
+- **Task hours:** managers set budgeted hours. Members track time with Start and Pause (each pause adds the time to their timesheet) or enter hours manually. Marking a task Done asks for the hours it took.
+- **Work order:** each person's open tasks are numbered P1, P2, P3 in the order the manager sets. Change it from Assignments by filtering to one person with Open selected. High, Medium and Low urgency stays.
+- **Engagement teams:** in Setup, under "Team and areas", choose who works on each engagement. Members see only their engagements in dropdowns.
+- **Scope areas:** a firm-wide list in Setup that starts with 13 presets. You pick which areas apply to each engagement. Assignments and timesheets carry the area, and Reports and the weekly email show hours by area.
+
 ## Files
 
 | File | Purpose |
@@ -26,6 +33,7 @@ Task assignment, daily timesheets and team tracking for an audit team. Hosted fr
 | `sw.js`, `manifest.webmanifest`, `icon-*.png` | Push alerts and "add to Home Screen" |
 | `supabase/schema.sql` | Original database setup (already run) |
 | `supabase/upgrade_v2.sql` | Version 2 database upgrade |
+| `supabase/upgrade_v3.sql` | Version 3 database upgrade |
 | `supabase/functions/send-push/index.ts` | Server function that sends push alerts |
 | `supabase/functions/daily-summary/index.ts` | Server function that sends summary emails |
 

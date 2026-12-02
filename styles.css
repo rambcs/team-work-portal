@@ -297,7 +297,7 @@ td .zero { color: var(--faint); }
 .entry { display: grid; grid-template-columns: 56px 1fr auto; gap: 12px; padding: 12px 18px; align-items: start; }
 .entry .h { font-weight: 600; font-size: var(--t-l); letter-spacing: -.01em; }
 .entry .desc { white-space: pre-wrap; word-break: break-word; color: var(--ink-2); font-size: var(--t-s); margin-top: 2px; }
-.addrow { display: grid; grid-template-columns: 2fr 90px 2fr auto; gap: 10px; align-items: end; padding: 14px 18px; background: #FAFBFA; border-top: 1px solid var(--rule-2); border-radius: 0 0 var(--r-m) var(--r-m); }
+.addrow { display: grid; grid-template-columns: 1.6fr 1.2fr 80px 1.6fr auto; gap: 10px; align-items: end; padding: 14px 18px; background: #FAFBFA; border-top: 1px solid var(--rule-2); border-radius: 0 0 var(--r-m) var(--r-m); }
 
 /* ---------- links ---------- */
 .link-item { display: flex; align-items: center; gap: 10px; padding: 9px 12px; border: 1px solid var(--rule); border-radius: var(--r-s); background: var(--surface); }
@@ -442,6 +442,67 @@ td .zero { color: var(--faint); }
   .paper .line:nth-child(n+5) { display: none; }
   .datenav .lbl { min-width: 120px; }
   .toolbar select { flex: 1; min-width: 0; }
+}
+
+
+/* ---------- v3: work order, hours, timer, to-do, areas ---------- */
+.lead { display: grid; place-items: center; min-width: 34px; }
+.pbadge {
+  display: inline-grid; place-items: center; min-width: 32px; height: 24px; padding: 0 6px; border-radius: 6px;
+  background: var(--rule-2); color: var(--ink-2); font-size: 12px; font-weight: 600; font-variant-numeric: tabular-nums; letter-spacing: .01em;
+}
+.pbadge.p1 { background: var(--ink); color: #fff; }
+.tline { display: flex; align-items: center; gap: 7px; min-width: 0; }
+.tline .st { width: 15px; height: 15px; }
+.tline .st-todo { display: none; }
+.tline .t { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.reorder { display: inline-flex; gap: 0; border: 1px solid var(--rule); border-radius: 7px; background: var(--surface); }
+.reorder .btn { width: 28px; padding: 0; height: 26px; border-radius: 6px; }
+.hrs-chip svg { width: 12px; height: 12px; }
+.hrs-chip.over { background: var(--over-wash); color: var(--over); }
+.btn.timer { height: 28px; padding: 0 8px; gap: 5px; font-variant-numeric: tabular-nums; }
+.btn.timer svg { width: 14px; height: 14px; }
+.btn.timer.on { background: var(--ledger); border-color: var(--ledger); color: #fff; }
+.timer-chip { display: flex; align-items: center; gap: 8px; padding: 4px 4px 4px 12px; border: 1px solid var(--rule); border-radius: 999px; background: var(--surface); max-width: 420px; animation: fadein .3s var(--ease); }
+.timer-chip .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--ledger); flex: none; animation: blink 1.6s ease-in-out infinite; }
+.timer-chip .tc-title { border: 0; background: none; padding: 0; cursor: pointer; font-size: var(--t-s); color: var(--ink-2); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
+.timer-chip b { font-variant-numeric: tabular-nums; font-size: var(--t-s); }
+.timer-chip .btn { height: 28px; border-radius: 999px; }
+@keyframes blink { 50% { opacity: .3; } }
+.time-box { border: 1px solid var(--rule); border-radius: var(--r-m); padding: 14px 16px; }
+.tb-figs { display: flex; gap: 28px; flex-wrap: wrap; }
+.tb-figs .k { font-size: var(--t-xs); color: var(--pencil); }
+.tb-figs .v { font-size: var(--t-l); font-weight: 600; font-variant-numeric: tabular-nums; }
+.budget-bar { height: 8px; border-radius: 4px; background: var(--rule-2); margin: 12px 0 6px; overflow: hidden; }
+.budget-bar span { display: block; height: 100%; background: var(--ledger); border-radius: 4px; transition: width .5s var(--ease); }
+.budget-bar.over span { background: var(--over); }
+.tb-actions { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; margin-top: 14px; }
+.tb-actions .note { flex-basis: 100%; }
+.done-box { display: grid; grid-template-columns: 180px 1fr; gap: 12px; align-items: end; padding: 12px; border-radius: var(--r-s); background: var(--done-wash); }
+.check { display: flex; gap: 8px; align-items: flex-start; font-size: var(--t-s); color: var(--ink-2); cursor: pointer; padding-bottom: 10px; }
+.check input { margin-top: 3px; accent-color: var(--ledger); }
+.row.todo { grid-template-columns: auto 1fr auto; }
+.tick-btn { width: 30px; height: 30px; border: 0; background: none; padding: 0; display: grid; place-items: center; cursor: pointer; border-radius: 50%; }
+.tick-btn:hover .box { border-color: var(--ledger); background: var(--ledger-wash); }
+.tick-btn .box { width: 18px; height: 18px; border-radius: 5px; border: 1.6px solid var(--faint); transition: all .15s var(--ease); }
+.row.todo.done .t { color: var(--pencil); text-decoration: line-through; text-decoration-color: var(--faint); }
+.meta a.m { color: var(--ledger); }
+.todo-add { grid-template-columns: 2fr 150px 1.6fr auto; margin-bottom: 6px; border-radius: var(--r-m); border-top: 1px solid var(--rule); }
+.done-list { margin-top: 24px; }
+.done-list summary { cursor: pointer; font-weight: 600; color: var(--pencil); margin-bottom: 10px; }
+.area-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); gap: 6px; }
+.area-opt { display: flex; gap: 8px; align-items: center; padding: 8px 10px; border: 1px solid var(--rule); border-radius: var(--r-s); cursor: pointer; font-size: var(--t-s); }
+.area-opt input { accent-color: var(--ledger); }
+.area-opt:has(input:checked) { border-color: var(--ledger); background: var(--ledger-wash); }
+.person.outside { border-style: dashed; }
+.person .pc { font-size: 11px; color: var(--pencil); background: var(--rule-2); border-radius: 999px; padding: 0 6px; margin-left: 2px; }
+@media (max-width: 760px) {
+  .todo-add { grid-template-columns: 1fr 1fr; }
+  .todo-add .wide { grid-column: 1 / -1; }
+  .done-box { grid-template-columns: 1fr; }
+  .timer-chip .tc-title { display: none; }
+  .reorder .btn { width: 32px; height: 30px; }
+  .tline .t { white-space: normal; }
 }
 
 @media (prefers-reduced-motion: reduce) {

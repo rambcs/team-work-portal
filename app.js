@@ -61,6 +61,11 @@ const P = {
   play: '<path d="M8 5.5v13l10-6.5z"/>',
   stop: '<rect x="6.5" y="6.5" width="11" height="11" rx="1.5"/>',
   inbox: '<path d="M4 13.5 6.5 5h11l2.5 8.5V19H4z"/><path d="M4 13.5h5l1 2h4l1-2h5"/>',
+  check: '<rect x="4" y="4" width="16" height="16" rx="4"/><path d="m8.5 12.2 2.3 2.3 4.7-5"/>',
+  pause: '<path d="M9 6v12M15 6v12"/>',
+  up: '<path d="m6 15 6-6 6 6"/>', down: '<path d="m6 9 6 6 6-6"/>', top: '<path d="M6 5h12M7 14l5-5 5 5M12 9v10"/>',
+  area: '<rect x="4" y="4" width="7" height="7" rx="1.5"/><rect x="13" y="4" width="7" height="7" rx="1.5"/><rect x="4" y="13" width="7" height="7" rx="1.5"/><rect x="13" y="13" width="7" height="7" rx="1.5"/>',
+  timer: '<circle cx="12" cy="13.5" r="7"/><path d="M12 10v3.5l2 1.5M10 3h4"/>',
 };
 const ico = n => `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${P[n]}</svg>`;
 const brandMark = `<svg class="brand-mark" viewBox="0 0 28 28" aria-hidden="true"><rect width="28" height="28" rx="7" fill="#2A6F6B"/><path d="M7 10h7M7 14h5M7 18h6" stroke="#fff" stroke-opacity=".45" stroke-width="1.6" stroke-linecap="round"/><path d="m14 15 2.6 2.8L22 10.5" fill="none" stroke="#fff" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/></svg>`;
@@ -91,9 +96,10 @@ function toast(msg, action) {
    ===================================================================== */
 const S = {
   me: null, isMgr: false, people: {}, clients: [], engs: [], tasks: [], entries: [], att: [], links: [], notifs: [],
+  areas: [], engAreas: [], engMembers: [], todos: [], pmap: {}, todoWho: 'me',
   updates: {}, reportUpdates: {}, view: null, painted: new Set(),
   date: today(), timeWho: 'me', teamDate: today(), expanded: null,
-  taskFilter: { q: '', who: '', eng: '', status: 'open' }, myFilter: 'open',
+  taskFilter: { q: '', who: '', eng: '', area: '', status: 'open' }, myFilter: 'open',
   report: { period: 'day', date: today() },
   openTask: null, sheet: null, justDone: null, editEntry: null,
   push: { supported: false, on: false }, nudgeOff: false,
@@ -120,16 +126,32 @@ async function loadAll() {
     sb.from('attendance').select('*').gte('work_date', since),
     sb.from('task_links').select('*'),
     sb.from('notifications').select('*').order('created_at', { ascending: false }).limit(60),
+    sb.from('scope_areas').select('*').order('sort'),
+    sb.from('engagement_areas').select('*'),
+    sb.from('engagement_members').select('*'),
+    sb.from('todos').select('*'),
   ]);
   const bad = res.find(r => r.error);
   if (bad) console.warn(bad.error);
-  const [p, c, e, t, te, at, li, no] = res.map(r => r.data || []);
+  const [p, c, e, t, te, at, li, no, ar, ea, em, td] = res.map(r => r.data || []);
+  S.areas = ar; S.engAreas = ea; S.engMembers = em; S.todos = td;
   S.people = Object.fromEntries(p.map(x => [x.id, x]));
   S.clients = c; S.engs = e;
   S.tasks = t.map(x => ({ ...x, n_updates: x.task_updates?.[0]?.count || 0 }));
   S.entries = te; S.att = at; S.links = li; S.notifs = no;
   const me = S.people[S.me];
   S.isMgr = !!(me && me.role === 'manager' && me.active);
+  buildPmap();
+}
+/* P1…Pn: each person's open tasks in the order the manager set */
+const seqKey = t => [t.seq ?? 1e9, t.due_date || '9999', t.created_at || ''];
+function cmpSeq(a, b) { const x = seqKey(a), y = seqKey(b); for (let i = 0; i < 3; i++) { if (x[i] < y[i]) return -1; if (x[i] > y[i]) return 1; } return 0; }
+function openQueue(uid) { return S.tasks.filter(t => t.assignee === uid && t.status !== 'Done').sort(cmpSeq); }
+function buildPmap() {
+  S.pmap = {};
+  const by = {};
+  S.tasks.filter(t => t.status !== 'Done').forEach(t => (by[t.assignee] ||= []).push(t));
+  Object.values(by).forEach(list => list.sort(cmpSeq).forEach((t, i) => S.pmap[t.id] = i + 1));
 }
 let reloadT = null;
 function scheduleReload() { clearTimeout(reloadT); reloadT = setTimeout(async () => { await loadAll(); paint(); }, 250); }
@@ -147,7 +169,21 @@ const avatar = (id, lg) => `<span class="avatar${lg ? ' lg' : ''}" title="${esc(
 const eng = id => S.engs.find(e => e.id === id);
 const client = id => S.clients.find(c => c.id === id);
 function engLabel(id) { const e = eng(id); if (!e) return 'General / internal'; const c = client(e.client_id); return (c ? c.name + ' – ' : '') + e.name; }
+const engAreaLabel = (engId, areaId) => engLabel(engId) + (areaId && areaName(areaId) ? ' – ' + areaName(areaId) : '');
 const activePeople = () => Object.values(S.people).filter(p => p.active);
+const area = id => S.areas.find(a => a.id === id);
+const areaName = id => area(id)?.name || '';
+const activeAreas = () => S.areas.filter(a => a.active).sort((a, b) => a.sort - b.sort || a.name.localeCompare(b.name));
+function areasForEng(engId) {
+  if (!engId) return activeAreas();
+  const ids = new Set(S.engAreas.filter(x => x.engagement_id === engId).map(x => x.area_id));
+  return activeAreas().filter(a => ids.has(a.id));
+}
+const membersOf = engId => S.engMembers.filter(m => m.engagement_id === engId).map(m => m.user_id);
+const myEngIds = () => new Set(S.isMgr ? S.engs.map(e => e.id) : S.engMembers.filter(m => m.user_id === S.me).map(m => m.engagement_id));
+const loggedOn = tid => sum(S.entries.filter(e => e.task_id === tid), e => Number(e.hours));
+const runningTask = () => S.tasks.find(t => t.assignee === S.me && t.timer_started_at && t.status !== 'Done');
+const elapsed = since => { const s = Math.max(0, Math.floor((Date.now() - new Date(since)) / 1000)); return `${Math.floor(s / 3600)}:${z(Math.floor(s / 60) % 60)}:${z(s % 60)}`; };
 const byName = (a, b) => nm(a).localeCompare(nm(b));
 const teamIds = () => activePeople().filter(p => p.id !== S.me).map(p => p.id).sort(byName);
 const assignable = () => S.isMgr ? [S.me, ...teamIds()] : teamIds();
@@ -178,8 +214,9 @@ function fillSelect(sel, opts, placeholder) {
 }
 function engOptions(selected, placeholder = 'General / internal') {
   let h = placeholder != null ? `<option value="">${esc(placeholder)}</option>` : '';
+  const mine = myEngIds();
   for (const c of [...S.clients].sort((a, b) => a.name.localeCompare(b.name))) {
-    const es = S.engs.filter(e => e.client_id === c.id && (e.active || e.id === selected));
+    const es = S.engs.filter(e => e.client_id === c.id && ((e.active && mine.has(e.id)) || e.id === selected));
     if (es.length) h += `<optgroup label="${esc(c.name)}">` + es.map(e => `<option value="${e.id}" ${e.id === selected ? 'selected' : ''}>${esc(e.name)}</option>`).join('') + '</optgroup>';
   }
   return h;
@@ -247,8 +284,8 @@ function weekBarsHtml(days, values, todayKey) {
 const root = () => $('#root');
 function tabs() {
   return S.isMgr
-    ? [['team', 'Team', 'team'], ['tasks', 'Assignments', 'tasks'], ['time', 'Timesheets', 'clock'], ['today', 'My day', 'sun'], ['reports', 'Reports', 'chart'], ['setup', 'Setup', 'setup']]
-    : [['today', 'My day', 'sun'], ['tasks', 'My tasks', 'tasks'], ['time', 'Timesheet', 'clock']];
+    ? [['team', 'Team', 'team'], ['tasks', 'Assignments', 'tasks'], ['todo', 'To do', 'check'], ['time', 'Timesheets', 'clock'], ['today', 'My day', 'sun'], ['reports', 'Reports', 'chart'], ['setup', 'Setup', 'setup']]
+    : [['today', 'My day', 'sun'], ['tasks', 'My tasks', 'tasks'], ['todo', 'To do', 'check'], ['time', 'Timesheet', 'clock']];
 }
 function renderShell() {
   root().innerHTML = `<div class="app">
@@ -261,6 +298,7 @@ function renderShell() {
       <header class="topbar">
         <div class="brand mobile-only">${brandMark}</div>
         <div class="spacer"></div>
+        <div id="timerChip"></div>
         <button class="icon-btn" data-act="notifs" aria-label="Notifications">${ico('bell')}<span class="badge" id="badge" hidden></span></button>
         <button class="icon-btn mobile-only" data-act="profile" aria-label="Profile">${ico('user')}</button>
       </header>
@@ -272,7 +310,7 @@ function renderShell() {
 function renderNav() {
   const t = tabs();
   $('#nav').innerHTML = t.map(([k, l, i]) => `<button data-act="go" data-view="${k}" class="${S.view === k ? 'on' : ''}">${ico(i)}<span>${l}</span></button>`).join('');
-  $('#tabbar').innerHTML = t.filter(x => x[0] !== 'setup').slice(0, 5).map(([k, l, i]) => `<button data-act="go" data-view="${k}" class="${S.view === k ? 'on' : ''}">${ico(i)}<span>${l}</span></button>`).join('');
+  $('#tabbar').innerHTML = t.filter(x => !['setup', 'reports'].includes(x[0])).slice(0, 5).map(([k, l, i]) => `<button data-act="go" data-view="${k}" class="${S.view === k ? 'on' : ''}">${ico(i)}<span>${l}</span></button>`).join('');
 }
 function paintBadge(pop) {
   const n = S.notifs.filter(x => !x.read_at).length, b = $('#badge'); if (!b) return;
@@ -280,6 +318,11 @@ function paintBadge(pop) {
   if (pop) { b.classList.remove('pop'); void b.offsetWidth; b.classList.add('pop'); }
 }
 const VIEWS = {};
+function paintTimerChip() {
+  const box = $('#timerChip'); if (!box) return;
+  const t = runningTask();
+  box.innerHTML = t ? `<div class="timer-chip"><span class="dot"></span><button class="tc-title" data-act="open" data-id="${t.id}">${esc(t.title)}</button><b data-since="${t.timer_started_at}">${elapsed(t.timer_started_at)}</b><button class="btn sm" data-act="timerPause" data-id="${t.id}">${ico('pause')}Pause</button></div>` : '';
+}
 function go(view) {
   if (!tabs().some(t => t[0] === view)) view = tabs()[0][0];
   S.view = view; S.editEntry = null;
@@ -294,6 +337,7 @@ function paint() {
   const v = VIEWS[S.view]; v.paint();
   S.painted.add(S.view);
   paintBadge();
+  paintTimerChip();
   if (S.sheet === 'task') paintTaskSheet();
   if (S.sheet === 'notifs') paintNotifs();
 }
@@ -301,18 +345,39 @@ function paint() {
 /* =====================================================================
    View: My day
    ===================================================================== */
-function taskRow(t, showWho) {
+function hoursChip(t) {
+  const logged = loggedOn(t.id), b = Number(t.budget_hours) || 0, taken = t.actual_hours != null ? Number(t.actual_hours) : null;
+  const shown = t.status === 'Done' && taken != null ? taken : logged;
+  if (!b && !shown) return '';
+  const over = b && shown > b;
+  return `<span class="chip hrs-chip${over ? ' over' : ''}" title="${t.status === 'Done' ? 'Hours taken' : 'Hours logged'}${b ? ' of ' + hrs(b) + 'h budget' : ''}">${ico('clock')}${hrs(shown)}${b ? ' / ' + hrs(b) : ''}h</span>`;
+}
+function timerBtn(t) {
+  if (t.assignee !== S.me || t.status === 'Done') return '';
+  return t.timer_started_at
+    ? `<button class="btn sm timer on" data-act="timerPause" data-id="${t.id}" aria-label="Pause timer">${ico('pause')}<span data-since="${t.timer_started_at}">${elapsed(t.timer_started_at)}</span></button>`
+    : `<button class="btn sm ghost timer" data-act="timerStart" data-id="${t.id}" aria-label="Start timer" title="Start timer">${ico('play')}</button>`;
+}
+function pBadge(t) {
+  const p = S.pmap[t.id]; if (!p) return '';
+  return `<span class="pbadge${p === 1 ? ' p1' : ''}" title="Work order ${p} of ${openQueue(t.assignee).length} for ${esc(nm(t.assignee))}">P${p}</span>`;
+}
+function taskRow(t, showWho, opts = {}) {
   const due = t.status === 'Done' ? `<span class="chip done">Done</span>`
     : t.status === 'Blocked' ? `<span class="chip blocked">Blocked</span>`
     : isOver(t) ? `<span class="chip over">Overdue, ${nice(t.due_date)}</span>`
     : t.due_date === today() ? `<span class="chip ledger">Due today</span>`
     : t.due_date ? `<span class="chip">Due ${nice(t.due_date)}</span>` : '';
   const nl = linksOf(t.id).length;
+  const reorder = opts.reorder && t.status !== 'Done' ? `<span class="reorder">
+      <button class="btn sm ghost" data-act="seqMove" data-to="top" data-id="${t.id}" aria-label="Make P1" title="Make P1">${ico('top')}</button>
+      <button class="btn sm ghost" data-act="seqMove" data-to="up" data-id="${t.id}" aria-label="Move up" title="Move up">${ico('up')}</button>
+      <button class="btn sm ghost" data-act="seqMove" data-to="down" data-id="${t.id}" aria-label="Move down" title="Move down">${ico('down')}</button></span>` : '';
   return `<div class="row${t.status === 'Done' ? ' done' : ''}" data-act="open" data-id="${t.id}" tabindex="0">
-    ${statusIcon(t.status)}
-    <div style="min-width:0"><div class="t">${esc(t.title)}</div>
-      <div class="meta"><span class="m">${esc(engLabel(t.engagement_id))}</span>${t.type !== 'Task' ? `<span class="m">${esc(t.type)}</span>` : ''}${nl ? `<span class="m">${ico('link')}${nl}</span>` : ''}${t.n_updates ? `<span class="m">${ico('chat')}${t.n_updates}</span>` : ''}</div></div>
-    <div class="right">${t.priority === 'High' && t.status !== 'Done' ? '<span class="chip high">High</span>' : ''}${due}${showWho ? avatar(t.assignee) : ''}</div>
+    <span class="lead">${t.status === 'Done' ? statusIcon('Done') : pBadge(t)}</span>
+    <div style="min-width:0"><div class="tline">${t.status !== 'Done' ? statusIcon(t.status) : ''}<span class="t">${esc(t.title)}</span></div>
+      <div class="meta"><span class="m">${esc(engAreaLabel(t.engagement_id, t.area_id))}</span>${t.type !== 'Task' ? `<span class="m">${esc(t.type)}</span>` : ''}${nl ? `<span class="m">${ico('link')}${nl}</span>` : ''}${t.n_updates ? `<span class="m">${ico('chat')}${t.n_updates}</span>` : ''}</div></div>
+    <div class="right">${reorder}${t.priority === 'High' && t.status !== 'Done' ? '<span class="chip high">High</span>' : ''}${hoursChip(t)}${due}${showWho ? avatar(t.assignee) : ''}${timerBtn(t)}</div>
   </div>`;
 }
 function emptyState(title, text, icon = 'inbox') { return `<div class="empty">${ico(icon)}<b>${esc(title)}</b>${esc(text)}</div>`; }
@@ -342,6 +407,7 @@ VIEWS.today = {
       <div class="page-head"><div><h1 id="hello"></h1><div class="sub">${esc(niceLong(today()))}</div></div></div>
       <div id="nudge"></div>
       <section class="panel pad" id="dayCard" aria-label="Your day"></section>
+      <div id="todayTodos"></div>
       <div id="todayTasks"></div>`;
   },
   paint() {
@@ -349,11 +415,12 @@ VIEWS.today = {
     $('#nudge').innerHTML = S.push.supported && !S.push.on && !S.nudgeOff
       ? `<div class="banner">${ico('bell')}<span class="grow">Turn on alerts to hear about new tasks and updates, even when the portal is closed.</span><button class="btn sm accent" data-act="pushOn">Turn on alerts</button><button class="btn sm ghost" data-act="nudgeOff" aria-label="Dismiss">${ico('x')}</button></div>` : '';
     $('#dayCard').innerHTML = dayCard(S.me, today(), true);
-    const open = S.tasks.filter(t => t.assignee === S.me && t.status !== 'Done').sort(sortTasks);
-    const groups = [['Overdue', open.filter(isOver)], ['Due today', open.filter(t => t.due_date === today())], ['Coming up', open.filter(t => t.due_date && t.due_date > today())], ['No due date', open.filter(t => !t.due_date)]];
-    $('#todayTasks').innerHTML = open.length
-      ? groups.filter(g => g[1].length).map(([l, a]) => `<h2 class="sec">${l}<span class="count">${a.length}</span></h2><div class="panel rows">${a.map(t => taskRow(t)).join('')}</div>`).join('')
-      : `<h2 class="sec">Your tasks</h2><div class="panel">${emptyState('Nothing open', S.isMgr ? ' Assign work from Assignments.' : ' New assignments will appear here.', 'tasks')}</div>`;
+    const q = openQueue(S.me);
+    const dueTodos = S.todos.filter(x => x.user_id === S.me && !x.done_at && x.due_date && x.due_date <= today());
+    $('#todayTodos').innerHTML = dueTodos.length ? `<h2 class="sec">To do today<span class="count">${dueTodos.length}</span><button class="btn sm ghost" data-act="go" data-view="todo" style="margin-left:auto">Open To do</button></h2><div class="panel rows">${dueTodos.slice(0, 4).map(x => todoRow(x, true)).join('')}</div>` : '';
+    $('#todayTasks').innerHTML = q.length
+      ? `<h2 class="sec">Your work order<span class="count">${q.length} open${q.filter(isOver).length ? `, ${q.filter(isOver).length} overdue` : ''}</span></h2><div class="note" style="margin:-4px 0 10px">Work from P1 down. Your manager sets the order.</div><div class="panel rows">${q.map(t => taskRow(t)).join('')}</div>`
+      : `<h2 class="sec">Your work order</h2><div class="panel">${emptyState('Nothing open', S.isMgr ? ' Assign work from Assignments.' : ' New assignments will appear here.', 'tasks')}</div>`;
   },
 };
 
@@ -370,8 +437,10 @@ VIEWS.tasks = {
         <label class="search">${ico('search')}<input id="flQ" placeholder="Search tasks, people, engagements" value="${esc(f.q)}" aria-label="Search"></label>
         <select id="flWho" aria-label="Person" data-want="${esc(f.who)}"></select>
         <select id="flEng" aria-label="Engagement">${engOptions(f.eng, 'All engagements')}</select>
+        <select id="flArea" aria-label="Scope area"><option value="">All scope areas</option>${activeAreas().map(a => `<option value="${a.id}" ${a.id === f.area ? 'selected' : ''}>${esc(a.name)}</option>`).join('')}</select>
         <div class="seg" id="flStatus">${[['open', 'Open'], ['over', 'Overdue'], ['Blocked', 'Blocked'], ['Done', 'Done'], ['', 'All']].map(([v, l]) => `<button data-act="flStatus" data-v="${v}" class="${f.status === v ? 'on' : ''}">${l}</button>`).join('')}</div>
       </div>
+      <div id="orderHint"></div>
       <div class="panel rows" id="taskList"></div>` : `
       <div class="page-head"><div><h1>My tasks</h1><div class="sub" id="taskSub"></div></div>
         <div class="seg">${[['open', 'Open'], ['Done', 'Done'], ['', 'All']].map(([v, l]) => `<button data-act="myFilter" data-v="${v}" class="${S.myFilter === v ? 'on' : ''}">${l}</button>`).join('')}</div></div>
@@ -380,26 +449,32 @@ VIEWS.tasks = {
       $('#flQ').addEventListener('input', e => { S.taskFilter.q = e.target.value.trim().toLowerCase(); VIEWS.tasks.paint(); });
       $('#flWho').addEventListener('change', e => { S.taskFilter.who = e.target.value; VIEWS.tasks.paint(); });
       $('#flEng').addEventListener('change', e => { S.taskFilter.eng = e.target.value; VIEWS.tasks.paint(); });
+      $('#flArea').addEventListener('change', e => { S.taskFilter.area = e.target.value; VIEWS.tasks.paint(); });
     }
   },
   paint() {
-    let list;
+    let list, reorder = false;
     if (S.isMgr) {
       fillSelect($('#flWho'), assignable().map(id => [id, nmYou(id)]), 'Everyone');
       const f = S.taskFilter;
       list = S.tasks.filter(t =>
-        (!f.who || t.assignee === f.who) && (!f.eng || t.engagement_id === f.eng) &&
+        (!f.who || t.assignee === f.who) && (!f.eng || t.engagement_id === f.eng) && (!f.area || t.area_id === f.area) &&
         (f.status === '' ? true : f.status === 'open' ? t.status !== 'Done' : f.status === 'over' ? isOver(t) : t.status === f.status) &&
-        (!f.q || [t.title, t.details, engLabel(t.engagement_id), nm(t.assignee)].join(' ').toLowerCase().includes(f.q)));
+        (!f.q || [t.title, t.details, engAreaLabel(t.engagement_id, t.area_id), nm(t.assignee)].join(' ').toLowerCase().includes(f.q)));
       const open = S.tasks.filter(t => t.status !== 'Done');
       $('#taskSub').textContent = `${open.length} open, ${open.filter(isOver).length} overdue, ${open.filter(t => t.status === 'Blocked').length} blocked`;
+      reorder = !!f.who && f.status === 'open' && !f.q && !f.eng && !f.area;
+      $('#orderHint').innerHTML = reorder
+        ? `<div class="banner">${ico('tasks')}<span class="grow">Showing ${esc(nm(f.who))}'s work order. Use the arrows to change P1 to P${list.length || 1}; numbers update for them straight away.</span></div>`
+        : f.who ? '' : `<div class="note" style="margin:-4px 0 10px">Pick a person, with Open selected, to change their P1, P2, P3 order.</div>`;
     } else {
       const mine = S.tasks.filter(t => t.assignee === S.me);
       list = mine.filter(t => S.myFilter === '' ? true : S.myFilter === 'open' ? t.status !== 'Done' : t.status === S.myFilter);
       $('#taskSub').textContent = `${mine.filter(t => t.status !== 'Done').length} open, ${mine.filter(t => t.status === 'Done').length} done`;
     }
-    list.sort(sortTasks);
-    $('#taskList').innerHTML = list.length ? list.map(t => taskRow(t, S.isMgr)).join('')
+    const single = S.isMgr ? !!S.taskFilter.who : true;
+    list.sort((a, b) => { const da = a.status === 'Done', dbb = b.status === 'Done'; if (da !== dbb) return da ? 1 : -1; if (!da && single) return cmpSeq(a, b); return sortTasks(a, b); });
+    $('#taskList').innerHTML = list.length ? list.map(t => taskRow(t, S.isMgr, { reorder })).join('')
       : emptyState('No tasks here', S.isMgr ? ' Try another filter, or create a new assignment.' : ' Try another filter.', 'tasks');
   },
 };
@@ -436,6 +511,7 @@ VIEWS.time = {
           <div class="rows" id="entryList"></div>
           ${own ? `<form id="entryForm" class="addrow" autocomplete="off">
             <label class="field wide"><span id="entryFormTitle">Task</span><select name="task" id="eTask"></select></label>
+            <label class="field wide"><span>Scope area <em id="eAreaNote">(optional)</em></span><select name="area" id="eArea"></select></label>
             <label class="field"><span>Hours</span><input type="number" name="hours" min="0.25" max="24" step="0.25" inputmode="decimal" placeholder="2.5"></label>
             <label class="field wide"><span>Remarks <em>(optional)</em></span><input name="desc" maxlength="4000" placeholder="What you covered"></label>
             <div style="display:flex;gap:6px"><button class="btn accent" type="submit" id="entrySubmit">Add</button><button class="btn ghost" type="button" data-act="cancelEntry" id="cancelEntry" hidden>Cancel</button></div>
@@ -470,7 +546,7 @@ VIEWS.time = {
       const t = S.tasks.find(x => x.id === e.task_id);
       return `<div class="entry"><div class="h">${hrs(e.hours)}h</div><div style="min-width:0">
         <div class="t" style="font-weight:500">${esc(t ? t.title : 'Other work')}</div>
-        <div class="meta"><span class="m">${esc(engLabel(e.engagement_id))}</span></div>
+        <div class="meta"><span class="m">${esc(engAreaLabel(e.engagement_id, e.area_id))}</span>${e.source === 'timer' ? `<span class="m">${ico('timer')}Timer</span>` : e.source === 'completion' ? `<span class="m">${ico('check')}Added on completion</span>` : ''}</div>
         ${e.description ? `<div class="desc">${esc(e.description)}</div>` : ''}</div>
         ${own ? `<div class="right"><button class="btn sm ghost" data-act="editEntry" data-id="${e.id}" aria-label="Edit">${ico('edit')}</button><button class="btn sm ghost danger" data-act="rmEntry" data-id="${e.id}" aria-label="Delete">${ico('trash')}</button></div>` : '<span></span>'}</div>`;
     }).join('') : emptyState('No task hours yet', own ? ' Add each task you worked on and the hours spent.' : ' Nothing logged for this day.', 'clock');
@@ -478,19 +554,38 @@ VIEWS.time = {
       const sel = $('#eTask');
       if (sel && document.activeElement !== sel) {
         const want = sel.dataset.want ?? sel.value;
-        const mine = S.tasks.filter(t => t.assignee === S.me && (t.status !== 'Done' || t.id === want)).sort(sortTasks);
-        let h = mine.length ? `<optgroup label="My tasks">${mine.map(t => `<option value="${t.id}">${esc(t.title)}</option>`).join('')}</optgroup>` : '';
-        h += `<optgroup label="Other work">` + [['eng:', 'General / internal'], ...S.engs.filter(e => e.active).map(e => ['eng:' + e.id, engLabel(e.id)])].map(([v, l]) => `<option value="${v}">${esc(l)}</option>`).join('') + '</optgroup>';
+        const mine = S.tasks.filter(t => t.assignee === S.me && (t.status !== 'Done' || t.id === want)).sort(cmpSeq);
+        const myE = myEngIds();
+        let h = mine.length ? `<optgroup label="My tasks">${mine.map(t => `<option value="${t.id}">${S.pmap[t.id] ? 'P' + S.pmap[t.id] + '  ' : ''}${esc(t.title)}</option>`).join('')}</optgroup>` : '';
+        h += `<optgroup label="Other work">` + [['eng:', 'General / internal'], ...S.engs.filter(e => e.active && myE.has(e.id)).map(e => ['eng:' + e.id, engLabel(e.id)])].map(([v, l]) => `<option value="${v}">${esc(l)}</option>`).join('') + '</optgroup>';
         sel.innerHTML = h;
         if ([...sel.options].some(o => o.value === want)) sel.value = want;
         delete sel.dataset.want;
+        if (!sel._bound) { sel._bound = true; sel.addEventListener('change', () => refreshEntryArea()); }
       }
+      refreshEntryArea();
     }
     const per = days.map(x => sum(S.entries.filter(e => e.user_id === uid && e.entry_date === x), e => Number(e.hours)));
     $('#weekTotal').textContent = `${hrs(sum(per))} hours`;
     $('#weekChart').innerHTML = weekBarsHtml(days, per, today());
   },
 };
+
+function refreshEntryArea() {
+  const sel = $('#eTask'), ar = $('#eArea'); if (!sel || !ar || document.activeElement === ar) return;
+  const v = sel.value || '', want = ar.dataset.want ?? ar.value;
+  const t = v && !v.startsWith('eng:') ? S.tasks.find(x => x.id === v) : null;
+  if (t) {
+    ar.innerHTML = `<option value="${t.area_id || ''}">${esc(areaName(t.area_id) || 'No area on this task')}</option>`;
+    ar.disabled = true; $('#eAreaNote').textContent = '(from the task)';
+  } else {
+    const engId = v.slice(4);
+    ar.innerHTML = `<option value="">No scope area</option>` + areasForEng(engId).map(a => `<option value="${a.id}">${esc(a.name)}</option>`).join('');
+    ar.disabled = false; $('#eAreaNote').textContent = '(optional)';
+    if ([...ar.options].some(o => o.value === want)) ar.value = want;
+  }
+  delete ar.dataset.want;
+}
 
 /* =====================================================================
    View: Team (manager)
@@ -529,6 +624,7 @@ VIEWS.team = {
         </div>
         ${exp ? `<div class="member-detail">
           <div><h4>Time logged</h4>${f.es.length ? `<ul>${f.es.map(e => `<li><b>${hrs(e.hours)}h</b> ${esc(entryLabel(e))}${e.description ? `<div class="note">${esc(e.description)}</div>` : ''}</li>`).join('')}</ul>` : '<div class="note">Nothing logged.</div>'}</div>
+          <div><h4>Work order</h4>${openQueue(id).length ? `<ul>${openQueue(id).slice(0, 5).map(t => `<li><b>P${S.pmap[t.id]}</b> <a href="#" data-act="open" data-id="${t.id}">${esc(t.title)}</a>${t.timer_started_at ? ' <span class="chip ledger">timer running</span>' : ''}</li>`).join('')}</ul>` : '<div class="note">Nothing open.</div>'}</div>
           <div><h4>Needs attention</h4>${[...over, ...blocked.filter(t => !over.includes(t)), ...mine.filter(t => t.due_date === d)].length ? `<ul>${[...new Set([...over, ...blocked, ...mine.filter(t => t.due_date === d)])].slice(0, 6).map(t => `<li><a href="#" data-act="open" data-id="${t.id}">${esc(t.title)}</a> <span class="note">${t.status === 'Blocked' ? 'blocked' : isOver(t) ? 'overdue ' + nice(t.due_date) : 'due today'}</span></li>`).join('')}</ul>` : '<div class="note">Nothing overdue or blocked.</div>'}</div>
           <div class="actions"><button class="btn sm" data-act="newTask" data-who="${id}">${ico('plus')}Assign</button><button class="btn sm" data-act="viewTs" data-id="${id}">${ico('clock')}Timesheet</button><button class="btn sm" data-act="viewTasks" data-id="${id}">${ico('tasks')}Tasks</button>${waNumber(id) ? `<a class="btn sm wa" href="https://wa.me/${waNumber(id)}" target="_blank" rel="noopener">${ico('wa')}WhatsApp</a>` : ''}</div>
         </div>` : ''}</div>`;
@@ -578,7 +674,7 @@ VIEWS.reports = {
     if (S.report.period === 'day') {
       const rows = ids.map(id => {
         const f = dayFigures(id, from), byTask = new Map();
-        f.es.forEach(e => byTask.set(entryLabel(e), (byTask.get(entryLabel(e)) || 0) + Number(e.hours)));
+        f.es.forEach(e => { const k = entryLabel(e) + (areaName(e.area_id) ? ` (${areaName(e.area_id)})` : ''); byTask.set(k, (byTask.get(k) || 0) + Number(e.hours)); });
         const myUps = ups.filter(u => u.author === id), o = openOf(id), ov = o.filter(isOver);
         return `<tr><td><b>${esc(nm(id))}</b></td>
           <td class="c">${f.login == null ? '<span class="chip over">No login</span>' : t12(f.a.login_at)}</td>
@@ -598,12 +694,16 @@ VIEWS.reports = {
         const o = openOf(id), ov = o.filter(isOver);
         return `<tr><td><b>${esc(nm(id))}</b></td>${per.map(v => `<td class="r">${v ? hrs(v) : '<span class="zero">–</span>'}</td>`).join('')}<td class="r"><b>${hrs(sum(per))}</b></td><td class="c">${present}</td><td class="c">${done}</td><td class="c">${o.length}</td><td class="c">${ov.length ? `<span class="chip over">${ov.length}</span>` : '0'}</td></tr>`;
       }).join('');
-      const byEng = new Map(); S.entries.filter(e => e.entry_date >= from && e.entry_date <= to && ids.includes(e.user_id)).forEach(e => byEng.set(engLabel(e.engagement_id), (byEng.get(engLabel(e.engagement_id)) || 0) + Number(e.hours)));
+      const inRange = S.entries.filter(e => e.entry_date >= from && e.entry_date <= to && ids.includes(e.user_id));
+      const byEng = new Map(); inRange.forEach(e => byEng.set(engLabel(e.engagement_id), (byEng.get(engLabel(e.engagement_id)) || 0) + Number(e.hours)));
+      const byArea = new Map(); inRange.forEach(e => { const k = engLabel(e.engagement_id) + '\u0000' + (areaName(e.area_id) || 'No scope area'); byArea.set(k, (byArea.get(k) || 0) + Number(e.hours)); });
+      const doneIds = [...new Set(ups.filter(u => u.status_to === 'Done').map(u => u.task_id))].map(tid => S.tasks.find(t => t.id === tid)).filter(t => t && t.status === 'Done');
       $('#repBody').innerHTML = `
         <section class="panel pad">${weekBarsHtml(days, tot, today())}</section>
         <h2 class="sec">By person<span class="count">${hrs(sum(tot))} hours</span></h2>
         <section class="panel tablewrap"><table><tr><th>Member</th>${days.map(x => `<th class="r">${dow(x)} ${parseD(x).getDate()}</th>`).join('')}<th class="r">Total</th><th class="c">Days in</th><th class="c">Completed</th><th class="c">Open</th><th class="c">Overdue</th></tr>${rows}</table></section>
-        ${byEng.size ? `<h2 class="sec">By engagement</h2><section class="panel tablewrap"><table><tr><th>Engagement</th><th class="r">Hours</th></tr>${[...byEng].sort((a, b) => b[1] - a[1]).map(([k, v]) => `<tr><td>${esc(k)}</td><td class="r">${hrs(v)}</td></tr>`).join('')}</table></section>` : ''}`;
+        ${byArea.size ? `<h2 class="sec">By engagement and scope area</h2><section class="panel tablewrap"><table><tr><th>Engagement</th><th>Scope area</th><th class="r">Hours</th></tr>${[...byArea].sort((a, b) => a[0].localeCompare(b[0])).map(([k, v]) => { const [e, a] = k.split('\u0000'); return `<tr><td>${esc(e)}</td><td>${esc(a)}</td><td class="r">${hrs(v)}</td></tr>`; }).join('')}${[...byEng].length > 1 ? [...byEng].sort((a, b) => b[1] - a[1]).map(([k, v]) => `<tr class="tot"><td>${esc(k)}</td><td>Total</td><td class="r">${hrs(v)}</td></tr>`).join('') : ''}</table></section>` : ''}
+        ${doneIds.length ? `<h2 class="sec">Completed this week<span class="count">${doneIds.length}</span></h2><section class="panel tablewrap"><table><tr><th>Task</th><th>Member</th><th>Scope area</th><th class="r">Budget</th><th class="r">Taken</th><th class="r">Variance</th></tr>${doneIds.map(t => { const b = Number(t.budget_hours) || 0, a = t.actual_hours != null ? Number(t.actual_hours) : null, v = b && a != null ? a - b : null; return `<tr><td>${esc(t.title)}</td><td>${esc(nm(t.assignee))}</td><td>${esc(areaName(t.area_id) || '–')}</td><td class="r">${b ? hrs(b) : '–'}</td><td class="r">${a != null ? hrs(a) : '–'}</td><td class="r">${v == null ? '–' : v > 0 ? `<span class="chip over">+${hrs(v)}</span>` : hrs(v)}</td></tr>`; }).join('')}</table></section>` : ''}`;
     }
   },
 };
@@ -623,10 +723,83 @@ function reportCsv() {
   } else {
     lines = [['Member', ...days, 'Total', 'Days in']];
     ids.forEach(id => { const per = days.map(x => sum(S.entries.filter(e => e.user_id === id && e.entry_date === x), e => Number(e.hours))); lines.push([nm(id), ...per.map(hrs), hrs(sum(per)), days.filter(x => attOf(id, x)?.login_at).length]); });
+    lines.push([], ['Engagement', 'Scope area', 'Hours']);
+    const m = new Map(); S.entries.filter(e => e.entry_date >= from && e.entry_date <= to && ids.includes(e.user_id)).forEach(e => { const k = engLabel(e.engagement_id) + '\u0000' + (areaName(e.area_id) || 'No scope area'); m.set(k, (m.get(k) || 0) + Number(e.hours)); });
+    [...m].sort().forEach(([k, v]) => lines.push([...k.split('\u0000'), hrs(v)]));
   }
   const blob = new Blob(['﻿' + lines.map(r => r.map(q).join(',')).join('\r\n')], { type: 'text/csv' });
   const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = `team-summary-${from}${to !== from ? '-to-' + to : ''}.csv`; a.click();
   setTimeout(() => URL.revokeObjectURL(a.href), 2000);
+}
+
+/* =====================================================================
+   View: To do
+   ===================================================================== */
+function todoDue(x) {
+  if (x.done_at) return `<span class="chip done">Done ${esc(nice(x.done_at.slice(0, 10)))}</span>`;
+  if (!x.due_date) return '';
+  if (x.due_date < today()) return `<span class="chip over">Overdue, ${nice(x.due_date)}</span>`;
+  if (x.due_date === today()) return `<span class="chip ledger">Today</span>`;
+  return `<span class="chip">${nice(x.due_date)}</span>`;
+}
+function todoRow(x) {
+  const own = x.user_id === S.me, done = !!x.done_at, t = S.tasks.find(k => k.id === x.task_id);
+  const box = done ? statusIcon('Done', S.justTicked === x.id) : '<span class="box"></span>';
+  if (S.justTicked === x.id) S.justTicked = null;
+  return `<div class="row todo${done ? ' done' : ''}"${own ? ` data-act="editTodo" data-id="${x.id}" tabindex="0"` : ' style="cursor:default"'}>
+    ${own ? `<button class="tick-btn" data-act="toggleTodo" data-id="${x.id}" aria-label="${done ? 'Mark not done' : 'Mark done'}">${box}</button>` : `<span class="tick-btn" aria-hidden="true">${box}</span>`}
+    <div style="min-width:0"><div class="t">${esc(x.title)}</div>
+      <div class="meta">${t ? `<a href="#" class="m" data-act="open" data-id="${t.id}">${ico('tasks')}${S.pmap[t.id] ? 'P' + S.pmap[t.id] + ' ' : ''}${esc(t.title)}</a>` : x.engagement_id ? `<span class="m">${esc(engLabel(x.engagement_id))}</span>` : ''}${x.notes ? `<span class="m">${esc(x.notes.length > 90 ? x.notes.slice(0, 90) + '…' : x.notes)}</span>` : ''}</div></div>
+    <div class="right">${todoDue(x)}</div></div>`;
+}
+function todoLinkOptions(selected) {
+  const myTasks = openQueue(S.me), myE = myEngIds();
+  let h = `<option value="">Not linked</option>`;
+  if (myTasks.length || (selected || '').startsWith('task:')) {
+    const extra = (selected || '').startsWith('task:') && !myTasks.some(t => 'task:' + t.id === selected) ? S.tasks.filter(t => 'task:' + t.id === selected) : [];
+    h += `<optgroup label="My tasks">${[...myTasks, ...extra].map(t => `<option value="task:${t.id}" ${'task:' + t.id === selected ? 'selected' : ''}>${S.pmap[t.id] ? 'P' + S.pmap[t.id] + '  ' : ''}${esc(t.title)}</option>`).join('')}</optgroup>`;
+  }
+  const es = S.engs.filter(e => (e.active && myE.has(e.id)) || 'eng:' + e.id === selected);
+  if (es.length) h += `<optgroup label="Engagements">${es.map(e => `<option value="eng:${e.id}" ${'eng:' + e.id === selected ? 'selected' : ''}>${esc(engLabel(e.id))}</option>`).join('')}</optgroup>`;
+  return h;
+}
+VIEWS.todo = {
+  mount() {
+    const who = S.isMgr ? S.todoWho : 'me', own = who === 'me';
+    $('#view').innerHTML = `
+      <div class="page-head"><div><h1>To do</h1><div class="sub" id="todoSub"></div></div>
+        ${S.isMgr ? `<select id="todoWho" aria-label="Whose list" style="width:auto">${[['me', 'My list'], ...teamIds().map(id => [id, nm(id) + '’s list'])].map(([v, l]) => `<option value="${v}" ${v === who ? 'selected' : ''}>${esc(l)}</option>`).join('')}</select>` : ''}</div>
+      ${own ? `<form id="todoForm" class="panel addrow todo-add" autocomplete="off">
+        <label class="field wide"><span>New item</span><input name="title" maxlength="300" placeholder="e.g. Follow up with client on pending GRN data"></label>
+        <label class="field"><span>Due</span><input type="date" name="due" value="${today()}"></label>
+        <label class="field wide"><span>Link to <em>(optional)</em></span><select name="link">${todoLinkOptions('')}</select></label>
+        <div><button class="btn accent">${ico('plus')}Add</button></div>
+      </form>` : `<div class="banner">${ico('user')}<span class="grow">You're viewing ${esc(nm(who))}'s to-do list. Only they can change it.</span></div>`}
+      <div id="todoList"></div>`;
+    $('#todoWho')?.addEventListener('change', e => { S.todoWho = e.target.value; go('todo'); });
+  },
+  paint() {
+    const uid = (S.isMgr ? S.todoWho : 'me') === 'me' ? S.me : S.todoWho;
+    const mine = S.todos.filter(x => x.user_id === uid);
+    const open = mine.filter(x => !x.done_at).sort((a, b) => (a.due_date || '9999').localeCompare(b.due_date || '9999') || a.created_at.localeCompare(b.created_at));
+    const done = mine.filter(x => x.done_at).sort((a, b) => b.done_at.localeCompare(a.done_at));
+    const g = [['Overdue', open.filter(x => x.due_date && x.due_date < today())], ['Today', open.filter(x => x.due_date === today())], ['Coming up', open.filter(x => x.due_date && x.due_date > today())], ['Someday', open.filter(x => !x.due_date)]];
+    $('#todoSub').textContent = `${open.length} open${g[0][1].length ? `, ${g[0][1].length} overdue` : ''}, ${done.length} done`;
+    $('#todoList').innerHTML = (open.length ? g.filter(x => x[1].length).map(([l, a]) => `<h2 class="sec">${l}<span class="count">${a.length}</span></h2><div class="panel rows">${a.map(todoRow).join('')}</div>`).join('')
+      : `<div class="panel" style="margin-top:18px">${emptyState('Nothing to do', uid === S.me ? ' Add follow-ups, reminders and small jobs above.' : ' Their list is empty.', 'check')}</div>`)
+      + (done.length ? `<details class="done-list"><summary>Done (${done.length})</summary><div class="panel rows">${done.slice(0, 30).map(todoRow).join('')}</div></details>` : '');
+  },
+};
+function openTodo(id) {
+  const x = S.todos.find(k => k.id === id); if (!x || x.user_id !== S.me) return;
+  const sel = x.task_id ? 'task:' + x.task_id : x.engagement_id ? 'eng:' + x.engagement_id : '';
+  openSheet('todo', `<div class="sheet-head"><h3>Edit to-do</h3>${closeBtn}</div>
+    <form id="todoEditForm" data-id="${x.id}" autocomplete="off"><div class="sheet-body grid">
+      <label class="field"><span>Item</span><input name="title" value="${esc(x.title)}" maxlength="300" required autofocus></label>
+      <div class="grid g2"><label class="field"><span>Due</span><input type="date" name="due" value="${x.due_date || ''}"></label>
+      <label class="field"><span>Link to</span><select name="link">${todoLinkOptions(sel)}</select></label></div>
+      <label class="field"><span>Notes</span><textarea name="notes" maxlength="4000" rows="4">${esc(x.notes)}</textarea></label>
+    </div><div class="sheet-foot"><button type="button" class="btn danger" data-act="rmTodo" data-id="${x.id}">${ico('trash')}Delete</button><span style="flex:1"></span><button type="button" class="btn ghost" data-act="close">Cancel</button><button class="btn primary">Save</button></div></form>`);
 }
 
 /* =====================================================================
@@ -635,7 +808,7 @@ function reportCsv() {
 VIEWS.setup = {
   mount() {
     $('#view').innerHTML = `
-      <div class="page-head"><div><h1>Setup</h1><div class="sub">People, clients and engagements</div></div></div>
+      <div class="page-head"><div><h1>Setup</h1><div class="sub">People, clients, engagements and scope areas</div></div></div>
       <h2 class="sec" style="margin-top:0">Team</h2>
       <div class="note" style="margin:-4px 0 10px">To add someone, create a login in Supabase: Authentication, Users, Add user, Create new user (tick Auto Confirm). Use any email-style ID, for example name@bcs.team. They appear here straight away.</div>
       <section class="panel rows" id="peopleList"></section>
@@ -644,25 +817,53 @@ VIEWS.setup = {
         <label class="field"><span>New client</span><input name="name" placeholder="e.g. Switch Mobility" maxlength="120"></label><button class="btn accent">Add client</button></form>
         <div class="rows" id="clientList"></div></section>
       <h2 class="sec">Engagements</h2>
+      <div class="note" style="margin:-4px 0 10px">Use “Team and areas” to choose who works on each engagement and which scope areas apply. People only see their own engagements.</div>
       <section class="panel"><form id="engForm" class="addrow" style="grid-template-columns:1fr 1.4fr auto;border-radius:var(--r-m) var(--r-m) 0 0;border-top:0;border-bottom:1px solid var(--rule-2)" autocomplete="off">
         <label class="field"><span>Client</span><select name="client" id="engClient"></select></label>
         <label class="field"><span>Engagement</span><input name="name" placeholder="e.g. O2C Internal Audit FY26-27" maxlength="160"></label><button class="btn accent">Add engagement</button></form>
-        <div class="rows" id="engList"></div></section>`;
+        <div class="rows" id="engList"></div></section>
+      <h2 class="sec">Scope areas</h2>
+      <div class="note" style="margin:-4px 0 10px">The firm-wide list. Pick which ones apply to each engagement under “Team and areas”.</div>
+      <section class="panel"><form id="areaForm" class="addrow" style="grid-template-columns:1fr auto;border-radius:var(--r-m) var(--r-m) 0 0;border-top:0;border-bottom:1px solid var(--rule-2)" autocomplete="off">
+        <label class="field"><span>New scope area</span><input name="name" placeholder="e.g. Fixed Asset Verification" maxlength="120"></label><button class="btn accent">Add area</button></form>
+        <div class="rows" id="areaList"></div></section>`;
   },
   paint() {
     const people = Object.values(S.people).sort((a, b) => (b.active - a.active) || byName(a.id, b.id));
-    $('#peopleList').innerHTML = people.map(p => `<div class="row" data-act="editPerson" data-id="${p.id}" style="grid-template-columns:auto 1fr auto${p.active ? '' : ';opacity:.55'}">
-      ${avatar(p.id)}<div style="min-width:0"><div class="t">${esc(nmYou(p.id))}</div><div class="meta"><span class="m">${esc(p.email)}</span>${p.whatsapp ? `<span class="m">${ico('wa')}${esc(p.whatsapp)}</span>` : ''}</div></div>
-      <div class="right">${p.role === 'manager' ? '<span class="chip ledger">Manager</span>' : ''}${p.active ? '' : '<span class="chip">Inactive</span>'}<span class="btn sm ghost">${ico('edit')}Edit</span></div></div>`).join('');
+    $('#peopleList').innerHTML = people.map(p => { const ne = S.engMembers.filter(m => m.user_id === p.id).length; return `<div class="row" data-act="editPerson" data-id="${p.id}" style="grid-template-columns:auto 1fr auto${p.active ? '' : ';opacity:.55'}">
+      ${avatar(p.id)}<div style="min-width:0"><div class="t">${esc(nmYou(p.id))}</div><div class="meta"><span class="m">${esc(p.email)}</span>${p.whatsapp ? `<span class="m">${ico('wa')}${esc(p.whatsapp)}</span>` : ''}${p.role !== 'manager' ? `<span class="m">${ne} engagement${ne === 1 ? '' : 's'}</span>` : ''}</div></div>
+      <div class="right">${p.role === 'manager' ? '<span class="chip ledger">Manager</span>' : ''}${p.active ? '' : '<span class="chip">Inactive</span>'}<span class="btn sm ghost">${ico('edit')}Edit</span></div></div>`; }).join('');
     const clients = [...S.clients].sort((a, b) => a.name.localeCompare(b.name));
     $('#clientList').innerHTML = clients.length ? clients.map(c => `<div class="row" style="cursor:default;grid-template-columns:1fr auto"><div><div class="t">${esc(c.name)}</div><div class="meta">${S.engs.filter(e => e.client_id === c.id).length} engagements</div></div>
       <div class="right"><button class="btn sm ghost danger" data-act="rmClient" data-id="${c.id}">${ico('trash')}Delete</button></div></div>`).join('') : emptyState('No clients yet', ' Add the organisations you audit.', 'team');
     fillSelect($('#engClient'), clients.map(c => [c.id, c.name]), 'Select client');
     const engs = [...S.engs].sort((a, b) => engLabel(a.id).localeCompare(engLabel(b.id)));
-    $('#engList').innerHTML = engs.length ? engs.map(e => `<div class="row" style="cursor:default;grid-template-columns:1fr auto${e.active ? '' : ';opacity:.55'}"><div><div class="t">${esc(e.name)}</div><div class="meta">${esc(client(e.client_id)?.name || '')}${e.active ? '' : ', closed'}</div></div>
-      <div class="right"><button class="btn sm ghost" data-act="toggleEng" data-id="${e.id}">${e.active ? 'Close' : 'Reopen'}</button><button class="btn sm ghost danger" data-act="rmEng" data-id="${e.id}">${ico('trash')}</button></div></div>`).join('') : emptyState('No engagements yet', ' Add one under a client.', 'tasks');
+    $('#engList').innerHTML = engs.length ? engs.map(e => { const tm = membersOf(e.id), ar = areasForEng(e.id); return `<div class="row" style="cursor:default;grid-template-columns:1fr auto${e.active ? '' : ';opacity:.55'}"><div style="min-width:0"><div class="t">${esc(e.name)}</div>
+      <div class="meta"><span class="m">${esc(client(e.client_id)?.name || '')}${e.active ? '' : ', closed'}</span><span class="m">${ico('team')}${tm.length ? esc(tm.map(id => nm(id).split(' ')[0]).join(', ')) : 'No team yet'}</span><span class="m">${ico('area')}${ar.length} area${ar.length === 1 ? '' : 's'}</span></div></div>
+      <div class="right"><button class="btn sm" data-act="engSetup" data-id="${e.id}">${ico('team')}Team and areas</button><button class="btn sm ghost" data-act="toggleEng" data-id="${e.id}">${e.active ? 'Close' : 'Reopen'}</button><button class="btn sm ghost danger" data-act="rmEng" data-id="${e.id}" aria-label="Delete">${ico('trash')}</button></div></div>`; }).join('') : emptyState('No engagements yet', ' Add one under a client.', 'tasks');
+    const areas = [...S.areas].sort((a, b) => (b.active - a.active) || a.sort - b.sort || a.name.localeCompare(b.name));
+    $('#areaList').innerHTML = areas.length ? areas.map(a => { const n = S.engAreas.filter(x => x.area_id === a.id).length; return `<div class="row" style="cursor:default;grid-template-columns:1fr auto${a.active ? '' : ';opacity:.55'}"><div><div class="t">${esc(a.name)}</div><div class="meta">Used in ${n} engagement${n === 1 ? '' : 's'}${a.active ? '' : ', hidden'}</div></div>
+      <div class="right"><button class="btn sm ghost" data-act="editArea" data-id="${a.id}">${ico('edit')}Rename</button><button class="btn sm ghost" data-act="toggleArea" data-id="${a.id}">${a.active ? 'Hide' : 'Show'}</button><button class="btn sm ghost danger" data-act="rmArea" data-id="${a.id}" aria-label="Delete">${ico('trash')}</button></div></div>`; }).join('') : emptyState('No scope areas', ' Add the areas you cover.', 'area');
   },
 };
+function openEngSetup(id) {
+  const e = eng(id), tm = new Set(membersOf(id)), ar = new Set(S.engAreas.filter(x => x.engagement_id === id).map(x => x.area_id));
+  const ppl = activePeople().map(p => p.id).sort(byName);
+  openSheet('engSetup', `<div class="sheet-head"><h3>${esc(engLabel(id))}</h3>${closeBtn}</div>
+    <form id="engSetupForm" data-id="${id}"><div class="sheet-body">
+      <div class="field"><span>Engagement team <em>(they'll see this engagement in their dropdowns)</em></span><div class="people">${ppl.map(pid => `<label class="person"><input type="checkbox" name="who" value="${pid}" ${tm.has(pid) ? 'checked' : ''}>${avatar(pid)}${esc(nmYou(pid))}</label>`).join('')}</div></div>
+      <div class="field" style="margin-top:20px"><span>Scope areas for this engagement</span>
+        <div class="area-grid">${activeAreas().map(a => `<label class="area-opt"><input type="checkbox" name="area" value="${a.id}" ${ar.has(a.id) ? 'checked' : ''}><span>${esc(a.name)}</span></label>`).join('')}</div>
+        <div style="display:flex;gap:8px;margin-top:8px"><button type="button" class="btn sm ghost" data-act="areasAll">Select all</button><button type="button" class="btn sm ghost" data-act="areasNone">Clear</button></div></div>
+    </div><div class="sheet-foot"><button type="button" class="btn ghost" data-act="close">Cancel</button><button class="btn primary">Save</button></div></form>`, { wide: true });
+}
+function openArea(id) {
+  const a = area(id);
+  openSheet('area', `<div class="sheet-head"><h3>Rename scope area</h3>${closeBtn}</div>
+    <form id="areaEditForm" data-id="${id}" autocomplete="off"><div class="sheet-body grid"><label class="field"><span>Name</span><input name="name" value="${esc(a.name)}" maxlength="120" required autofocus></label>
+    <div class="note">The new name shows everywhere this area is used, including past tasks and timesheets.</div></div>
+    <div class="sheet-foot"><button type="button" class="btn ghost" data-act="close">Cancel</button><button class="btn primary">Save</button></div></form>`);
+}
 
 /* =====================================================================
    Sheets
@@ -699,6 +900,7 @@ function openTask(id) {
     <div class="sheet-body">
       <div class="facts" id="tsFacts"></div>
       <div id="tsDetails"></div>
+      <div class="sheet-sec"><div class="lbl"><span>Time</span></div><div id="tsTime"></div></div>
       <div class="sheet-sec"><div class="lbl"><span>Files</span>${canUpdate ? `<button class="btn sm ghost" data-act="showAddLink">${ico('plus')}Add link</button>` : ''}</div>
         <div id="tsLinks"></div>
         <form id="addLinkForm" class="link-edit" hidden autocomplete="off"><input name="url" placeholder="Paste OneDrive link (https://…)" aria-label="Link"><input name="label" placeholder="File name (optional)" maxlength="200" aria-label="File name"><button class="btn accent">Add</button></form>
@@ -710,6 +912,10 @@ function openTask(id) {
             <label class="field"><span>Remarks <em>(optional)</em></span><textarea name="body" maxlength="4000" placeholder="What changed, what's pending, any blockers"></textarea></label>
             <div class="grid g2"><label class="field"><span>Updated file or folder <em>(optional)</em></span><input name="url" placeholder="Paste OneDrive link"></label>
             <label class="field"><span>File name <em>(optional)</em></span><input name="label" maxlength="200" placeholder="e.g. Sales vouching WP v2"></label></div>
+            <div class="done-box" id="doneBox" hidden>
+              <label class="field"><span>Hours it took</span><input type="number" name="taken" min="0.25" max="2000" step="0.25" inputmode="decimal" placeholder="e.g. 5.5"></label>
+              <label class="check" id="addDiffWrap" hidden><input type="checkbox" name="addDiff" checked><span id="addDiffText"></span></label>
+            </div>
           </div>
           <div style="display:flex;gap:8px;margin-top:12px;flex-wrap:wrap"><button class="btn accent" type="submit" id="updSubmit">Post update</button>${t.assignee === S.me ? `<button class="btn ghost" type="button" data-act="logFor">${ico('clock')}Log time on this</button>` : ''}</div>
         </form></div>` : ''}
@@ -718,6 +924,7 @@ function openTask(id) {
     ${S.isMgr ? `<div class="sheet-foot">${waNumber(t.assignee) ? `<a class="btn wa" id="tsWa" target="_blank" rel="noopener">${ico('wa')}WhatsApp ${esc(nm(t.assignee).split(' ')[0])}</a>` : ''}<button class="btn" data-act="editTask">${ico('edit')}Edit</button><button class="btn danger" data-act="rmTask">${ico('trash')}Delete</button></div>` : ''}`, { wide: true });
   S.pickStatus = t.status;
   paintTaskSheet();
+  $('#updForm')?.elements.taken?.addEventListener('input', paintDoneBox);
   loadUpdates(id);
   try { history.replaceState(null, '', '#task-' + id); } catch (e) {}
 }
@@ -726,8 +933,10 @@ function paintTaskSheet() {
   $('#tsIcon').innerHTML = statusIcon(t.status, S.justDone === t.id);
   if (S.justDone === t.id) S.justDone = null;
   $('#tsTitle').textContent = t.title;
+  const P = S.pmap[t.id];
   $('#tsFacts').innerHTML = [
-    ['Engagement', engLabel(t.engagement_id)], ['Assigned to', nmYou(t.assignee)], ['Due', t.due_date ? niceMid(t.due_date) + (isOver(t) ? ' (overdue)' : '') : 'No date'],
+    ['Engagement', engLabel(t.engagement_id)], ['Scope area', areaName(t.area_id) || 'Not set'], ['Assigned to', nmYou(t.assignee)],
+    ['Work order', P ? `P${P} of ${openQueue(t.assignee).length}` : t.status === 'Done' ? 'Done' : '–'], ['Due', t.due_date ? niceMid(t.due_date) + (isOver(t) ? ' (overdue)' : '') : 'No date'],
     ['Priority', t.priority], ['Type', t.type], ['Assigned by', `${nmYou(t.assigned_by)}, ${nice(t.created_at.slice(0, 10))}`],
   ].map(([k, v]) => `<div><div class="k">${k}</div><div class="v"${k === 'Due' && isOver(t) ? ' style="color:var(--over)"' : ''}>${esc(v)}</div></div>`).join('');
   $('#tsDetails').innerHTML = t.details ? `<div class="sheet-sec"><div class="lbl"><span>Instructions</span></div><div class="details">${esc(t.details)}</div></div>` : '';
@@ -736,40 +945,137 @@ function paintTaskSheet() {
   const delivered = (ups || []).filter(u => u.link_url).map(u => linkItem(u.link_url, u.link_label, `${nm(u.author).split(' ')[0]}, ${ago(u.created_at)}`));
   $('#tsLinks').innerHTML = (refs.length || delivered.length) ? refs.join('') + (delivered.length ? `<div class="note" style="margin:10px 0 6px">Shared in updates</div>` + delivered.join('') : '') : `<div class="note">No files linked yet.</div>`;
   $$('#updStatus button').forEach(b => { const on = b.dataset.v === S.pickStatus; b.classList.toggle('on', on); b.setAttribute('aria-checked', on); });
+  const logged = loggedOn(t.id), b = Number(t.budget_hours) || 0, taken = t.actual_hours != null ? Number(t.actual_hours) : null;
+  const used = t.status === 'Done' && taken != null ? taken : logged, over = b && used > b;
+  const own = t.assignee === S.me && t.status !== 'Done';
+  $('#tsTime').innerHTML = `<div class="time-box">
+    <div class="tb-figs"><div><div class="k">Budget</div><div class="v">${b ? hrs(b) + 'h' : 'Not set'}</div></div><div><div class="k">Logged in timesheets</div><div class="v">${hrs(logged)}h</div></div>${taken != null ? `<div><div class="k">Hours it took</div><div class="v">${hrs(taken)}h</div></div>` : ''}</div>
+    ${b ? `<div class="budget-bar${over ? ' over' : ''}" role="img" aria-label="${hrs(used)} of ${hrs(b)} hours"><span style="width:${Math.min(100, used / b * 100)}%"></span></div><div class="note">${over ? `<span style="color:var(--over)">Over budget by ${hrs(used - b)}h</span>` : `${hrs(b - used)}h left of the budget`}</div>` : ''}
+    ${own ? `<div class="tb-actions">${t.timer_started_at ? `<button class="btn primary" data-act="timerPause" data-id="${t.id}">${ico('pause')}Pause <span data-since="${t.timer_started_at}">${elapsed(t.timer_started_at)}</span></button>` : `<button class="btn accent" data-act="timerStart" data-id="${t.id}">${ico('play')}Start timer</button>`}
+      <button class="btn" data-act="markDone">${ico('check')}Mark done</button><span class="note">The timer adds its time to your timesheet when you pause. You can also enter hours yourself.</span></div>` : ''}
+  </div>`;
+  paintDoneBox();
   const wa = $('#tsWa'); if (wa) wa.href = waLink(t.assignee, t);
   if (ups) {
     const created = `<div class="tl"><div class="dot">${ico('plus')}</div><div><div class="by"><b>${esc(nm(t.assigned_by))}</b> assigned this to ${esc(nmYou(t.assignee))}, ${esc(stamp(t.created_at))}</div></div></div>`;
     $('#tsTimeline').innerHTML = ups.map(u => `<div class="tl"><div class="dot">${u.status_to ? statusIcon(u.status_to) : u.link_url ? ico('link') : ico('chat')}</div><div style="min-width:0">
-      <div class="by"><b>${esc(nm(u.author))}</b> ${u.status_to ? `set status to <b>${esc(u.status_to)}</b>` : u.link_url ? 'shared a file' : 'commented'}, ${esc(ago(u.created_at))}</div>
+      <div class="by"><b>${esc(nm(u.author))}</b> ${u.status_to ? `set status to <b>${esc(u.status_to)}</b>${u.status_to === 'Done' && t.status === 'Done' && t.actual_hours != null && u === ups.find(x => x.status_to === 'Done') ? `, ${hrs(t.actual_hours)}h taken${t.budget_hours ? ` of ${hrs(t.budget_hours)}h budget` : ''}` : ''}` : u.link_url ? 'shared a file' : 'commented'}, ${esc(ago(u.created_at))}</div>
       ${u.body ? `<div class="body">${esc(u.body)}</div>` : ''}${u.link_url ? linkItem(u.link_url, u.link_label) : ''}</div></div>`).join('') + created;
   }
+}
+
+function paintDoneBox() {
+  const box = $('#doneBox'); if (!box) return;
+  const t = S.tasks.find(x => x.id === S.openTask); if (!t) return;
+  const show = S.pickStatus === 'Done' && t.status !== 'Done';
+  box.hidden = !show; const sub = $('#updSubmit'); if (sub) sub.textContent = show ? 'Mark done' : 'Post update';
+  if (!show) return;
+  const f = $('#updForm'), inp = f.elements.taken;
+  const logged = loggedOn(t.id) + (t.timer_started_at ? (Date.now() - new Date(t.timer_started_at)) / 3600000 : 0);
+  if (!inp.value && !inp.dataset.touched) inp.value = logged > 0 ? hrs(Math.round(logged * 4) / 4 || 0.25) : '';
+  if (document.activeElement === inp) inp.dataset.touched = '1';
+  const diff = (parseFloat(inp.value) || 0) - logged;
+  const w = $('#addDiffWrap');
+  w.hidden = !(t.assignee === S.me && diff >= 0.25);
+  $('#addDiffText').textContent = `Add the other ${hrs(Math.round(diff * 100) / 100)}h to today's timesheet (only ${hrs(Math.round(logged * 100) / 100)}h logged so far)`;
+}
+
+/* ---------- timer ---------- */
+async function ensureClockedIn() {
+  if (attOf(S.me, today())?.login_at) return;
+  await run(sb.from('attendance').upsert({ user_id: S.me, work_date: today(), login_at: nowHM() }, { onConflict: 'user_id,work_date' }));
+}
+async function startTimer(id) {
+  const t = S.tasks.find(x => x.id === id); if (!t) return;
+  const cur = runningTask();
+  if (cur && cur.id !== id && !(await pauseTimer(cur.id, true))) return;
+  const patch = { timer_started_at: new Date().toISOString() }, toProg = t.status === 'To do';
+  if (toProg) patch.status = 'In progress';
+  if (!(await run(sb.from('tasks').update(patch).eq('id', id)))) return;
+  if (toProg) await run(sb.from('task_updates').insert({ task_id: id, author: S.me, body: '', status_to: 'In progress' }));
+  await ensureClockedIn();
+  toast(cur && cur.id !== id ? `Paused “${cur.title}” and started this one` : 'Timer started');
+  await reload();
+}
+async function pauseTimer(id, quiet) {
+  const t = S.tasks.find(x => x.id === id); if (!t?.timer_started_at) return true;
+  const start = new Date(t.timer_started_at);
+  let mins = (Date.now() - start) / 60000, capped = false;
+  if (mins > 12 * 60) { mins = 12 * 60; capped = true; }
+  if (mins >= 1) {
+    const ok = await run(sb.from('time_entries').insert({ user_id: S.me, entry_date: fmtDate(start), task_id: t.id, engagement_id: t.engagement_id, area_id: t.area_id, hours: Math.max(0.02, Math.round(mins / 60 * 100) / 100), description: '', source: 'timer' }));
+    if (!ok) return false;
+  }
+  if (!(await run(sb.from('tasks').update({ timer_started_at: null }).eq('id', id)))) return false;
+  if (!quiet) toast(mins >= 1 ? `${dur(mins)} added to your timesheet${capped ? '. The timer ran over 12 hours, so it was capped; adjust it in Timesheet if needed' : ''}` : 'Timer stopped. Under a minute, so nothing was logged.');
+  await reload();
+  return true;
+}
+async function moveSeq(id, to) {
+  const t = S.tasks.find(x => x.id === id); if (!t) return;
+  const q = openQueue(t.assignee), i = q.findIndex(x => x.id === id);
+  const j = to === 'top' ? 0 : to === 'up' ? i - 1 : i + 1;
+  if (j < 0 || j >= q.length || j === i) return;
+  q.splice(i, 1); q.splice(j, 0, t);
+  const changes = q.map((x, k) => ({ x, seq: (k + 1) * 10 })).filter(c => c.x.seq !== c.seq);
+  changes.forEach(c => c.x.seq = c.seq); buildPmap(); paint();
+  const res = await Promise.all(changes.map(c => sb.from('tasks').update({ seq: c.seq }).eq('id', c.x.id)));
+  if (res.some(r => r.error)) toast('The new order didn’t save. Refresh and try again.');
+  scheduleReload();
 }
 
 /* ---------- assign / edit sheet ---------- */
 function openAssign(preWho, task) {
   const edit = !!task;
-  const who = new Set(edit ? [task.assignee] : preWho ? [preWho] : []);
+  S.assignWho = new Set(edit ? [task.assignee] : preWho ? [preWho] : []);
+  S.assignAll = false; S.editTaskId = task?.id || null;
+  const engId = task?.engagement_id || (preWho ? '' : S.taskFilter.eng) || '';
   openSheet('assign', `
     <div class="sheet-head"><h3>${edit ? 'Edit assignment' : 'New assignment'}</h3>${closeBtn}</div>
     <form id="assignForm" autocomplete="off">
       <div class="sheet-body grid">
         <label class="field"><span>Title</span><input name="title" maxlength="200" required placeholder="e.g. Vouch March sales invoices above ₹5 lakh" value="${esc(task?.title || '')}" autofocus></label>
-        <div class="field"><span>Assign to${edit ? '' : ' <em>(each person gets their own copy)</em>'}</span><div class="people">${assignable().map(id => `<label class="person"><input type="checkbox" name="who" value="${id}" ${who.has(id) ? 'checked' : ''}>${avatar(id)}${esc(nmYou(id))}</label>`).join('') || '<span class="note">Add team members in Setup first.</span>'}</div></div>
         <div class="grid g2">
-          <label class="field"><span>Client and engagement</span><select name="eng">${engOptions(task?.engagement_id || '')}</select></label>
+          <label class="field"><span>Client and engagement</span><select name="eng" id="aEng">${engOptions(engId)}</select></label>
+          <label class="field"><span>Scope area</span><select name="area" id="aArea"></select></label>
+        </div>
+        <div class="field"><span id="aWhoLbl">Assign to</span><div class="people" id="aPeople"></div></div>
+        <div class="grid g3 keep2">
           <label class="field"><span>Due date</span><input type="date" name="due" value="${task ? (task.due_date || '') : today()}"></label>
+          <label class="field"><span>Budgeted hours</span><input type="number" name="budget" min="0" max="2000" step="0.25" inputmode="decimal" placeholder="e.g. 6" value="${task?.budget_hours ?? ''}"></label>
+          ${edit ? '' : `<div class="field"><span>Work order</span><div class="seg" data-group="pos"><button type="button" data-act="segPick" data-v="end" class="on">Add to end</button><button type="button" data-act="segPick" data-v="top">Make it P1</button></div></div>`}
         </div>
         <div class="grid g2">
           <div class="field"><span>Type</span><div class="seg" data-group="type">${TYPES.map(x => `<button type="button" data-act="segPick" data-v="${x}" class="${(task?.type || 'Task') === x ? 'on' : ''}">${x}</button>`).join('')}</div></div>
-          <div class="field"><span>Priority</span><div class="seg" data-group="priority">${['High', 'Medium', 'Low'].map(x => `<button type="button" data-act="segPick" data-v="${x}" class="${(task?.priority || 'Medium') === x ? 'on' : ''}">${x}</button>`).join('')}</div></div>
+          <div class="field"><span>Urgency</span><div class="seg" data-group="priority">${['High', 'Medium', 'Low'].map(x => `<button type="button" data-act="segPick" data-v="${x}" class="${(task?.priority || 'Medium') === x ? 'on' : ''}">${x}</button>`).join('')}</div></div>
         </div>
         <label class="field"><span>Instructions</span><textarea name="details" maxlength="8000" rows="5" placeholder="Scope, sample size, period, where to save the working paper, expected output">${esc(task?.details || '')}</textarea></label>
-        ${edit ? `<div class="note">Add or remove file links from the task itself.</div>` : `<div class="field"><span>Reference files <em>(OneDrive links, optional)</em></span><div id="refRows"></div><button type="button" class="btn sm ghost" data-act="addRefRow" style="justify-self:start;margin-top:6px">${ico('plus')}Add a link</button></div>`}
+        ${edit ? `<div class="note">Add or remove file links from the task itself. Change the work order from Assignments, filtered to the person.</div>` : `<div class="field"><span>Reference files <em>(OneDrive links, optional)</em></span><div id="refRows"></div><button type="button" class="btn sm ghost" data-act="addRefRow" style="justify-self:start;margin-top:6px">${ico('plus')}Add a link</button></div>`}
       </div>
       <div class="sheet-foot"><button type="button" class="btn ghost" data-act="close">Cancel</button><button class="btn primary" id="assignSubmit">${edit ? 'Save changes' : 'Assign'}</button></div>
     </form>`, { wide: true });
-  S.editTaskId = task?.id || null;
+  $('#aEng').addEventListener('change', () => paintAssign());
+  $('#aPeople').addEventListener('change', e => { if (e.target.name === 'who') { e.target.checked ? S.assignWho.add(e.target.value) : S.assignWho.delete(e.target.value); } });
+  $('#aArea').dataset.want = task?.area_id || '';
+  paintAssign();
   if (!edit) addRefRow();
+}
+function paintAssign() {
+  const engId = $('#aEng').value;
+  const areaSel = $('#aArea'), want = areaSel.dataset.want ?? areaSel.value;
+  const areas = areasForEng(engId);
+  areaSel.innerHTML = `<option value="">${engId && !areas.length ? 'No areas set for this engagement' : 'No scope area'}</option>` + areas.map(a => `<option value="${a.id}">${esc(a.name)}</option>`).join('')
+    + (want && !areas.some(a => a.id === want) && area(want) ? `<option value="${want}">${esc(areaName(want))}</option>` : '');
+  if ([...areaSel.options].some(o => o.value === want)) areaSel.value = want;
+  delete areaSel.dataset.want;
+  const team = engId ? membersOf(engId) : [];
+  const all = assignable();
+  const shown = !engId || S.assignAll ? all : all.filter(id => team.includes(id) || S.assignWho.has(id) || id === S.me);
+  const outside = engId ? all.filter(id => !team.includes(id) && id !== S.me) : [];
+  $('#aWhoLbl').innerHTML = engId ? `Assign to <em>(${team.length ? 'engagement team shown' : 'no team set for this engagement yet'}${S.editTaskId ? '' : ', each person gets their own copy'})</em>` : `Assign to${S.editTaskId ? '' : ' <em>(each person gets their own copy)</em>'}`;
+  $('#aPeople').innerHTML = shown.map(id => `<label class="person${engId && !team.includes(id) && id !== S.me ? ' outside' : ''}"><input type="checkbox" name="who" value="${id}" ${S.assignWho.has(id) ? 'checked' : ''}>${avatar(id)}${esc(nmYou(id))}${S.pmap && !S.editTaskId ? `<span class="pc">${openQueue(id).length}</span>` : ''}</label>`).join('')
+    + (engId && outside.length && !S.assignAll ? `<button type="button" class="btn sm ghost" data-act="assignAll">${ico('plus')}Someone else</button>` : '')
+    + (engId && S.assignAll ? `<div class="note" style="width:100%">People outside the engagement team are added to it when you assign.</div>` : '');
 }
 function addRefRow() {
   const box = $('#refRows'); if (!box) return;
@@ -818,7 +1124,7 @@ function openProfile() {
         <div class="banner" style="margin:0">${ico('bell')}<span class="grow">${esc(pushText)}</span>${S.push.supported ? (S.push.on ? `<button class="btn sm" data-act="pushOff">Turn off</button>` : Notification.permission === 'denied' ? '' : `<button class="btn sm accent" data-act="pushOn">Turn on alerts</button>`) : ''}</div></div>
       <div class="sheet-sec"><div class="lbl"><span>Password</span></div>
         <form id="pwForm" class="link-edit" style="grid-template-columns:1fr auto" autocomplete="off"><input type="password" name="pw" minlength="8" required placeholder="New password, at least 8 characters" autocomplete="new-password"><button class="btn">Change password</button></form></div>
-      <div class="sheet-sec" style="display:flex;gap:8px;flex-wrap:wrap">${S.isMgr ? `<button class="btn mobile-only" data-act="go" data-view="setup" style="display:inline-flex">${ico('setup')}Setup</button>` : ''}<button class="btn danger" data-act="signOut">${ico('out')}Sign out</button></div>
+      <div class="sheet-sec" style="display:flex;gap:8px;flex-wrap:wrap">${S.isMgr ? `<button class="btn mobile-only" data-act="go" data-view="reports" style="display:inline-flex">${ico('chart')}Reports</button><button class="btn mobile-only" data-act="go" data-view="setup" style="display:inline-flex">${ico('setup')}Setup</button>` : ''}<button class="btn danger" data-act="signOut">${ico('out')}Sign out</button></div>
     </div>`);
 }
 
@@ -876,6 +1182,29 @@ document.addEventListener('click', async e => {
     case 'flStatus': S.taskFilter.status = b.dataset.v; $$('#flStatus button').forEach(x => x.classList.toggle('on', x === b)); return VIEWS.tasks.paint();
     case 'myFilter': S.myFilter = b.dataset.v; $$('button', b.parentElement).forEach(x => x.classList.toggle('on', x === b)); return VIEWS.tasks.paint();
     case 'pickStatus': S.pickStatus = b.dataset.v; return paintTaskSheet();
+    case 'markDone': S.pickStatus = 'Done'; paintTaskSheet(); $('#updForm')?.scrollIntoView({ behavior: 'smooth', block: 'center' }); setTimeout(() => $('#updForm')?.elements.taken.focus(), 300); return;
+    case 'timerStart': b.disabled = true; await startTimer(id); return;
+    case 'timerPause': b.disabled = true; await pauseTimer(id); return;
+    case 'seqMove': return moveSeq(id, b.dataset.to);
+    case 'assignAll': S.assignAll = true; return paintAssign();
+    case 'toggleTodo': {
+      const x = S.todos.find(k => k.id === id); if (!x) return;
+      const done_at = x.done_at ? null : new Date().toISOString();
+      x.done_at = done_at; if (done_at) S.justTicked = id; paint();
+      if (!(await run(sb.from('todos').update({ done_at }).eq('id', id)))) reload();
+      else if (done_at) toast('Done', { label: 'Undo', fn: async () => { await run(sb.from('todos').update({ done_at: null }).eq('id', id)); reload(); } });
+      return;
+    }
+    case 'editTodo': return openTodo(id);
+    case 'rmTodo': if (!armed(b)) return; closeSheet(); if (await run(sb.from('todos').delete().eq('id', id), 'To-do deleted')) reload(); return;
+    case 'engSetup': return openEngSetup(id);
+    case 'areasAll': $$('#engSetupForm input[name=area]').forEach(i => i.checked = true); return;
+    case 'areasNone': $$('#engSetupForm input[name=area]').forEach(i => i.checked = false); return;
+    case 'editArea': return openArea(id);
+    case 'toggleArea': { const a = area(id); if (await run(sb.from('scope_areas').update({ active: !a.active }).eq('id', id), a.active ? 'Area hidden from new assignments' : 'Area shown again')) reload(); return; }
+    case 'rmArea':
+      if (S.tasks.some(t => t.area_id === id) || S.entries.some(e => e.area_id === id)) return toast('This area is used on tasks or timesheets. Hide it instead.');
+      if (!armed(b)) return; if (await run(sb.from('scope_areas').delete().eq('id', id), 'Scope area deleted')) reload(); return;
     case 'showAddLink': { const f = $('#addLinkForm'); f.hidden = !f.hidden; if (!f.hidden) f.elements.url.focus(); return; }
     case 'rmLink': if (!armed(b)) return; if (await run(sb.from('task_links').delete().eq('id', id), 'Link removed')) reload(); return;
     case 'logFor': { const t = task(); closeSheet(); S.date = today(); S.timeWho = 'me'; go('time'); const sel = $('#eTask'); if (sel) { sel.value = t.id; } $('#entryForm')?.elements.hours.focus(); return; }
@@ -893,6 +1222,7 @@ document.addEventListener('click', async e => {
       const sel = $('#eTask'); const v = en.task_id || 'eng:' + (en.engagement_id || '');
       if (![...sel.options].some(o => o.value === v) && en.task_id) { const t = S.tasks.find(x => x.id === en.task_id); if (t) sel.insertAdjacentHTML('afterbegin', `<option value="${t.id}">${esc(t.title)}</option>`); }
       sel.value = v; f.elements.hours.value = en.hours; f.elements.desc.value = en.description || '';
+      $('#eArea').dataset.want = en.area_id || ''; refreshEntryArea();
       $('#entrySubmit').textContent = 'Save'; $('#cancelEntry').hidden = false; $('#entryFormTitle').textContent = 'Editing entry: task';
       f.scrollIntoView({ behavior: 'smooth', block: 'center' }); return;
     }
@@ -969,7 +1299,7 @@ document.addEventListener('submit', async e => {
       const others = sum(entriesOf(S.me, S.date).filter(x => x.id !== S.editEntry), x => Number(x.hours));
       if (others + hours > 24) return toast('That would take the day past 24 hours.');
       const isEng = v.startsWith('eng:'), t = isEng ? null : S.tasks.find(x => x.id === v);
-      const row = { entry_date: S.date, task_id: t ? t.id : null, engagement_id: t ? t.engagement_id : orNull(v.slice(4)), hours, description: desc };
+      const row = { entry_date: S.date, task_id: t ? t.id : null, engagement_id: t ? t.engagement_id : orNull(v.slice(4)), area_id: t ? t.area_id : orNull(f.elements.area.value), hours, description: desc };
       busy(true);
       const ok = S.editEntry ? await run(sb.from('time_entries').update(row).eq('id', S.editEntry), 'Entry updated')
         : await run(sb.from('time_entries').insert({ ...row, user_id: S.me }), `${hrs(hours)}h added`);
@@ -980,17 +1310,28 @@ document.addEventListener('submit', async e => {
       const title = f.elements.title.value.trim(), who = $$('input[name=who]:checked', f).map(i => i.value);
       if (!title) return toast('Add a title.');
       if (!who.length) return toast('Pick at least one person.');
-      const base = { title, type: pickedSeg(f, 'type') || 'Task', priority: pickedSeg(f, 'priority') || 'Medium', engagement_id: orNull(f.elements.eng.value), due_date: orNull(f.elements.due.value), details: f.elements.details.value.trim() };
+      const budget = f.elements.budget.value === '' ? null : parseFloat(f.elements.budget.value);
+      if (budget != null && !(budget >= 0 && budget <= 2000)) return toast('Budgeted hours must be between 0 and 2000.');
+      const engId = orNull(f.elements.eng.value);
+      const base = { title, type: pickedSeg(f, 'type') || 'Task', priority: pickedSeg(f, 'priority') || 'Medium', engagement_id: engId, area_id: orNull(f.elements.area.value), budget_hours: budget, due_date: orNull(f.elements.due.value), details: f.elements.details.value.trim() };
       const refs = $$('#refRows .link-edit', f).map(r => ({ url: r.querySelector('[name=refUrl]').value.trim(), label: r.querySelector('[name=refLabel]').value.trim() })).filter(r => r.url);
       const badRef = refs.find(r => !isUrl(r.url)); if (badRef) return toast('Reference links must start with https://');
+      const pos = pickedSeg(f, 'pos') || 'end';
+      const seqFor = uid => { const q = openQueue(uid); if (!q.length) return 10; return pos === 'top' ? Math.min(...q.map(t => t.seq ?? 10)) - 10 : Math.max(...q.map(t => t.seq ?? 0)) + 10; };
       busy(true);
       try {
+        const team = engId ? membersOf(engId) : [];
+        const join = engId ? who.filter(id => !team.includes(id) && person(id)?.role !== 'manager') : [];
+        if (join.length) await run(sb.from('engagement_members').insert(join.map(user_id => ({ engagement_id: engId, user_id }))));
         if (S.editTaskId) {
-          const ok = await run(sb.from('tasks').update({ ...base, assignee: who[0] }).eq('id', S.editTaskId), 'Assignment updated');
-          if (ok && who.length > 1) await run(sb.from('tasks').insert(who.slice(1).map(a => ({ ...base, assignee: a, assigned_by: S.me }))));
+          const old = S.tasks.find(t => t.id === S.editTaskId);
+          const patch = { ...base, assignee: who[0] };
+          if (old && old.assignee !== who[0]) patch.seq = seqFor(who[0]);
+          const ok = await run(sb.from('tasks').update(patch).eq('id', S.editTaskId), 'Assignment updated');
+          if (ok && who.length > 1) await run(sb.from('tasks').insert(who.slice(1).map(a => ({ ...base, assignee: a, assigned_by: S.me, seq: seqFor(a) }))));
           if (ok) { closeSheet(); reload(); }
         } else {
-          const created = await run(sb.from('tasks').insert(who.map(a => ({ ...base, assignee: a, assigned_by: S.me }))).select('*'));
+          const created = await run(sb.from('tasks').insert(who.map(a => ({ ...base, assignee: a, assigned_by: S.me, seq: seqFor(a) }))).select('*'));
           if (!created) return;
           if (refs.length) await run(sb.from('task_links').insert(created.flatMap(t => refs.map(r => ({ task_id: t.id, url: r.url, label: r.label, added_by: S.me })))));
           await reload();
@@ -1015,12 +1356,64 @@ document.addEventListener('submit', async e => {
       const changed = S.pickStatus && S.pickStatus !== t.status;
       if (!changed && !body && !url) return toast('Change the status, add remarks or paste a file link.');
       if (url && !isUrl(url)) return toast('Paste a full link starting with https://');
+      const finishing = changed && S.pickStatus === 'Done';
+      const taken = finishing ? parseFloat(f.elements.taken.value) : null;
+      if (finishing && !(taken > 0)) { f.elements.taken.focus(); return toast('Enter the hours it took before marking it done.'); }
       busy(true);
       try {
-        if (changed && !(await run(sb.from('tasks').update({ status: S.pickStatus }).eq('id', t.id)))) return;
+        if (finishing && t.timer_started_at && t.assignee === S.me && !(await pauseTimer(t.id, true))) return;
+        const patch = { status: S.pickStatus };
+        if (finishing) { patch.actual_hours = taken; patch.timer_started_at = null; }
+        if (changed && !(await run(sb.from('tasks').update(patch).eq('id', t.id)))) return;
+        if (finishing && t.assignee === S.me && f.elements.addDiff.checked && !$('#addDiffWrap').hidden) {
+          const diff = Math.round((taken - loggedOn(t.id)) * 100) / 100;
+          if (diff >= 0.25) await run(sb.from('time_entries').insert({ user_id: S.me, entry_date: today(), task_id: t.id, engagement_id: t.engagement_id, area_id: t.area_id, hours: Math.min(24, diff), description: 'Hours added when marked done', source: 'completion' }));
+        }
         const ok = await run(sb.from('task_updates').insert({ task_id: t.id, author: S.me, body, status_to: changed ? S.pickStatus : null, link_url: orNull(url), link_label: label }), changed ? `Marked ${S.pickStatus}` : 'Update posted');
-        if (ok) { f.reset(); if (changed && S.pickStatus === 'Done') S.justDone = t.id; await reload(); loadUpdates(t.id); }
+        if (ok) { f.reset(); delete f.elements.taken.dataset.touched; if (finishing) S.justDone = t.id; await reload(); loadUpdates(t.id); }
       } finally { busy(false); }
+      return;
+    }
+    case 'todoForm': case 'todoEditForm': {
+      const title = f.elements.title.value.trim(); if (!title) return toast('Type what needs doing.');
+      const link = f.elements.link.value;
+      const row = { title, due_date: orNull(f.elements.due.value), task_id: link.startsWith('task:') ? link.slice(5) : null, engagement_id: link.startsWith('eng:') ? link.slice(4) : (link.startsWith('task:') ? S.tasks.find(t => t.id === link.slice(5))?.engagement_id || null : null) };
+      if (f.elements.notes) row.notes = f.elements.notes.value.trim();
+      busy(true);
+      const ok = f.id === 'todoForm' ? await run(sb.from('todos').insert({ ...row, user_id: S.me }), 'Added to your list') : await run(sb.from('todos').update(row).eq('id', f.dataset.id), 'Saved');
+      busy(false);
+      if (ok) { if (f.id === 'todoForm') { f.elements.title.value = ''; f.elements.title.focus(); } else closeSheet(); reload(); }
+      return;
+    }
+    case 'engSetupForm': {
+      const engId = f.dataset.id;
+      const wantP = new Set($$('input[name=who]:checked', f).map(i => i.value)), haveP = new Set(membersOf(engId));
+      const wantA = new Set($$('input[name=area]:checked', f).map(i => i.value)), haveA = new Set(S.engAreas.filter(x => x.engagement_id === engId).map(x => x.area_id));
+      const addP = [...wantP].filter(x => !haveP.has(x)), delP = [...haveP].filter(x => !wantP.has(x));
+      const addA = [...wantA].filter(x => !haveA.has(x)), delA = [...haveA].filter(x => !wantA.has(x));
+      busy(true);
+      const ops = [];
+      if (addP.length) ops.push(sb.from('engagement_members').insert(addP.map(user_id => ({ engagement_id: engId, user_id }))));
+      if (delP.length) ops.push(sb.from('engagement_members').delete().eq('engagement_id', engId).in('user_id', delP));
+      if (addA.length) ops.push(sb.from('engagement_areas').insert(addA.map(area_id => ({ engagement_id: engId, area_id }))));
+      if (delA.length) ops.push(sb.from('engagement_areas').delete().eq('engagement_id', engId).in('area_id', delA));
+      const res = await Promise.all(ops);
+      busy(false);
+      const err = res.find(r => r.error);
+      if (err) toast(err.error.message); else { toast('Engagement team and areas saved'); closeSheet(); }
+      reload(); return;
+    }
+    case 'areaForm': {
+      const name = f.elements.name.value.trim(); if (!name) return;
+      if (S.areas.some(a => a.name.toLowerCase() === name.toLowerCase())) return toast('That scope area already exists.');
+      const sort = Math.max(0, ...S.areas.map(a => a.sort)) + 10;
+      if (await run(sb.from('scope_areas').insert({ name, sort }), 'Scope area added')) { f.reset(); reload(); }
+      return;
+    }
+    case 'areaEditForm': {
+      const name = f.elements.name.value.trim(); if (!name) return;
+      if (S.areas.some(a => a.id !== f.dataset.id && a.name.toLowerCase() === name.toLowerCase())) return toast('Another area already has that name.');
+      if (await run(sb.from('scope_areas').update({ name }).eq('id', f.dataset.id), 'Renamed')) { closeSheet(); reload(); }
       return;
     }
     case 'clientForm': {
@@ -1168,6 +1561,7 @@ async function boot(session) {
   const h = (location.hash || '').slice(1);
   go(tabs().some(t => t[0] === h) ? h : tabs()[0][0]);
   if (h.startsWith('task-')) openTask(h.slice(5));
+  setInterval(() => { $$('[data-since]').forEach(el => el.textContent = elapsed(el.dataset.since)); if (S.sheet === 'task' && S.pickStatus === 'Done') { const i = $('#updForm')?.elements.taken; if (i && !i.dataset.touched && document.activeElement !== i) { i.value = ''; paintDoneBox(); } } }, 1000);
   setInterval(() => { if (!document.hidden && S.view && !S.sheet && (S.view === 'today' || S.view === 'team' || S.view === 'time')) paint(); }, 60000);
 }
 
@@ -1176,5 +1570,9 @@ if (!sb) {
 } else {
   sb.auth.onAuthStateChange((_evt, session) => { setTimeout(() => boot(session), 0); });
   document.addEventListener('visibilitychange', () => { if (!document.hidden && booted) scheduleReload(); });
-  window.addEventListener('hashchange', () => { const h = location.hash.slice(1); if (h.startsWith('task-') && booted && S.openTask !== h.slice(5)) openTask(h.slice(5)); });
+  window.addEventListener('hashchange', () => {
+    const h = location.hash.slice(1); if (!booted) return;
+    if (h.startsWith('task-')) { if (S.openTask !== h.slice(5)) openTask(h.slice(5)); }
+    else if (h && h !== S.view && tabs().some(t => t[0] === h)) { closeSheet(); go(h); }
+  });
 }
